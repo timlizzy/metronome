@@ -3,6 +3,7 @@ import { Grid } from './grid.js'
 import { Recorder } from './recorder.js'
 import { Visualizer } from './visualizer.js'
 import { Player } from './player.js'
+import { fetchPatterns, savePattern, deletePattern } from './patterns.js'
 
 // ── State ─────────────────────────────────────────────────────────────────────
 let beatSchedule = []
@@ -13,11 +14,12 @@ let lastRecording = null   // { samples, sampleRate } from most recent stopRecor
 
 // ── DOM refs ──────────────────────────────────────────────────────────────────
 const bpmRange   = document.getElementById('bpm')
-const bpmDisplay = document.getElementById('bpm-display')
+const bpmNumber  = document.getElementById('bpm-number')
 const subSel     = document.getElementById('subdivision')
 const barsInput  = document.getElementById('bars')
 const btnStart   = document.getElementById('btn-start')
 const btnStop    = document.getElementById('btn-stop')
+const btnReset   = document.getElementById('btn-reset')
 const btnMic     = document.getElementById('btn-enable-mic')
 const recordToggle = document.getElementById('record-toggle')
 const repeatInput  = document.getElementById('repeat-bars')
@@ -38,6 +40,94 @@ const timingNeedle    = document.getElementById('timing-needle')
 const timingValue     = document.getElementById('timing-value')
 const timingHistory   = document.getElementById('timing-history')
 const hiresToggle     = document.getElementById('hires-toggle')
+
+// ── Pattern management ────────────────────────────────────────────────────────
+const patternInput  = document.getElementById('pattern-input')
+const patternList   = document.getElementById('pattern-list')
+const btnLoad       = document.getElementById('btn-load-pattern')
+const btnSave       = document.getElementById('btn-save-pattern')
+const btnDelete     = document.getElementById('btn-delete-pattern')
+const patternStatus = document.getElementById('pattern-status')
+
+let allPatterns = {}
+
+function setPatternStatus(msg, type = '') {
+  patternStatus.textContent = msg
+  patternStatus.className = 'pattern-status' + (type ? ' ' + type : '')
+  if (type === 'ok') setTimeout(() => { patternStatus.textContent = ''; patternStatus.className = 'pattern-status' }, 2000)
+}
+
+function refreshDatalist() {
+  patternList.innerHTML = ''
+  for (const name of Object.keys(allPatterns).sort()) {
+    const opt = document.createElement('option')
+    opt.value = name
+    patternList.appendChild(opt)
+  }
+}
+
+async function loadAllPatterns() {
+  try {
+    allPatterns = await fetchPatterns()
+    refreshDatalist()
+  } catch {
+    setPatternStatus('Could not load patterns', 'error')
+  }
+}
+
+function applyPattern(p) {
+  setBpm(p.bpm)
+
+  subSel.value = p.subdivision
+  barsInput.value = p.bars
+
+  grid.state.subdivision = p.subdivision
+  grid.state.bars = p.bars
+  grid.state.activeBeats = new Set(p.activeBeats)
+  grid._render()
+  if (metronome.running) metronome.updatePattern(grid.getPattern())
+}
+
+btnLoad.addEventListener('click', () => {
+  const name = patternInput.value.trim()
+  if (!name || !allPatterns[name]) {
+    setPatternStatus('Pattern not found', 'error')
+    return
+  }
+  applyPattern(allPatterns[name])
+  setPatternStatus(`Loaded "${name}"`, 'ok')
+})
+
+btnSave.addEventListener('click', async () => {
+  const name = patternInput.value.trim()
+  if (!name) { setPatternStatus('Enter a name first', 'error'); return }
+  const { bpm, subdivision, bars, activeBeats } = grid.getPattern()
+  try {
+    await savePattern(name, { bpm, subdivision, bars, activeBeats })
+    allPatterns[name] = { bpm, subdivision, bars, activeBeats: [...activeBeats] }
+    refreshDatalist()
+    setPatternStatus(`Saved "${name}"`, 'ok')
+  } catch {
+    setPatternStatus('Save failed', 'error')
+  }
+})
+
+btnDelete.addEventListener('click', async () => {
+  const name = patternInput.value.trim()
+  if (!name || !allPatterns[name]) { setPatternStatus('Pattern not found', 'error'); return }
+  if (!confirm(`Delete pattern "${name}"?`)) return
+  try {
+    await deletePattern(name)
+    delete allPatterns[name]
+    refreshDatalist()
+    patternInput.value = ''
+    setPatternStatus(`Deleted "${name}"`, 'ok')
+  } catch {
+    setPatternStatus('Delete failed', 'error')
+  }
+})
+
+loadAllPatterns()
 
 // Playback controls
 const btnPlay        = document.getElementById('btn-play')
@@ -115,10 +205,70 @@ const player  = new Player(() => {
 const visualizer = new Visualizer(document.getElementById('waveform-canvas'), scrollWrapper)
 
 // ── BPM control ───────────────────────────────────────────────────────────────
-bpmRange.addEventListener('input', () => {
-  bpmDisplay.textContent = bpmRange.value
-  grid.state.bpm = parseInt(bpmRange.value)
+const DEFAULT_BPM         = 120
+const DEFAULT_SUBDIVISION = 'quarter'
+const DEFAULT_BARS        = 1
+const DEFAULT_BEATS       = new Set([0, 1, 2, 3])
+
+function setBpm(value) {
+  const clamped = Math.max(40, Math.min(240, value))
+  bpmRange.value  = clamped
+  bpmNumber.value = clamped
+  grid.state.bpm  = clamped
   if (metronome.running) metronome.updatePattern(grid.getPattern())
+}
+
+bpmRange.addEventListener('input', () => setBpm(parseInt(bpmRange.value)))
+bpmNumber.addEventListener('change', () => setBpm(parseInt(bpmNumber.value) || DEFAULT_BPM))
+
+// ── Reset ─────────────────────────────────────────────────────────────────────
+btnReset.addEventListener('click', () => {
+  if (metronome.running) {
+    metronome.stop()
+    btnStart.disabled = false
+    btnStop.disabled  = true
+  }
+  setBpm(DEFAULT_BPM)
+  subSel.value = DEFAULT_SUBDIVISION
+  barsInput.value = DEFAULT_BARS
+  grid.state.subdivision = DEFAULT_SUBDIVISION
+  grid.state.bars        = DEFAULT_BARS
+  grid.state.activeBeats = new Set(DEFAULT_BEATS)
+  grid._render()
+  patternInput.value = ''
+  tapTimes = []
+  setStatus('Press Start to begin.')
+})
+
+// ── Tap tempo ─────────────────────────────────────────────────────────────────
+const btnTap = document.getElementById('btn-tap')
+const TAP_MAX_GAP_MS = 2500  // reset after this long between taps
+const TAP_MAX_SAMPLES = 8    // average over at most this many intervals
+let tapTimes = []
+let tapResetTimer = null
+
+btnTap.addEventListener('click', () => {
+  const now = performance.now()
+  clearTimeout(tapResetTimer)
+  tapResetTimer = setTimeout(() => { tapTimes = [] }, TAP_MAX_GAP_MS)
+
+  if (tapTimes.length > 0 && now - tapTimes[tapTimes.length - 1] > TAP_MAX_GAP_MS) {
+    tapTimes = []
+  }
+  tapTimes.push(now)
+
+  if (tapTimes.length < 2) return
+
+  // Keep only the last N+1 timestamps (giving N intervals)
+  if (tapTimes.length > TAP_MAX_SAMPLES + 1) tapTimes.shift()
+
+  const intervals = []
+  for (let i = 1; i < tapTimes.length; i++) intervals.push(tapTimes[i] - tapTimes[i - 1])
+  const avgInterval = intervals.reduce((a, b) => a + b, 0) / intervals.length
+  const bpm = Math.round(60000 / avgInterval)
+  const clamped = Math.max(40, Math.min(240, bpm))
+
+  setBpm(clamped)
 })
 
 // ── Subdivision ───────────────────────────────────────────────────────────────

@@ -1,0 +1,21 @@
+{
+  "Trooper": {
+    "bpm": 110,
+    "subdivision": "sixteenth",
+    "bars": 1,
+    "activeBeats": [
+      0,
+      2,
+      3,
+      4,
+      6,
+      7,
+      8,
+      10,
+      11,
+      12,
+      14,
+      15
+    ]
+  }
+}

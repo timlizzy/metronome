@@ -10,12 +10,28 @@
 
 <h1>Metronome</h1>
 
+<!-- ── Patterns ───────────────────────────────────────────────────── -->
+<section id="pattern-section">
+  <div id="pattern-controls">
+    <div class="control-group">
+      <label for="pattern-input">Pattern</label>
+      <input list="pattern-list" id="pattern-input" placeholder="Select or type name…" autocomplete="off">
+      <datalist id="pattern-list"></datalist>
+    </div>
+    <button id="btn-load-pattern">Load</button>
+    <button id="btn-save-pattern">Save</button>
+    <button id="btn-delete-pattern">Delete</button>
+  </div>
+  <p id="pattern-status" class="pattern-status"></p>
+</section>
+
 <!-- ── Playback controls ──────────────────────────────────────────── -->
 <section id="controls">
   <div class="control-group">
     <label for="bpm">BPM</label>
     <input type="range" id="bpm" min="40" max="240" value="120">
-    <span id="bpm-display">120</span>
+    <input type="number" id="bpm-number" min="40" max="240" value="120">
+    <button id="btn-tap" title="Tap to set tempo">Tap</button>
   </div>
 
   <div class="control-group">
@@ -35,6 +51,7 @@
 
   <button id="btn-start">▶ Start</button>
   <button id="btn-stop" disabled>■ Stop</button>
+  <button id="btn-reset">↺ Reset</button>
 </section>
 
 <!-- ── Beat grid ──────────────────────────────────────────────────── -->
